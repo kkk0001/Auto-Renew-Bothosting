@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v7 (2026-12-04, 针对 run #23/#25 登录页第一步失败):
+# - 两次都是打开登录页后 7 秒内等不到 button[type="submit"] (Continue with email),
+#   邮箱密码都没填到就报错退出; 不是密码错, 是等得太短 + 失败时没留现场
+# - 修复: 登录页提交按钮改为最多等 60 秒 (轮询), 等不到就刷新/重开登录页再试, 最多 3 次;
+#   失败时保存 login.png / login.html 并打印登录页文字前 500 字和全部按钮文字;
+#   第二个登录提交按钮的点击超时也放宽到 30 秒
 # v6 (2026-12-04, 针对 run #24 到期时间未获取到):
 # - run #24 日志只有"未能提取当前到期日期", 没打印账单页文字, 根本无法判断是没加载完、
 #   日期格式对不上、还是选择器失效
@@ -443,6 +449,53 @@ def debug_billings_snapshot(sb):
     except Exception as e:
         print(f"🔍 列出页面按钮失败: {e}")
 
+# v7: 等登录页提交按钮出现并点击, 最多 60 秒; 等不到就重开登录页再试, 最多 3 次
+def click_login_entry_button(sb, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            print(f"⏳ 等登录页提交按钮出现 (第 {attempt}/{tries} 次, 最多 60 秒)...")
+            sb.wait_for_element_visible('button[type="submit"]', timeout=60)
+            sb.click('button[type="submit"]', timeout=30)  # 点击 Continue with email 按钮
+            print("✅ 已点击 Continue with email")
+            return True
+        except Exception as e:
+            print(f"⚠️ 登录页提交按钮第 {attempt} 次没等到: {type(e).__name__}: {str(e)[:150]}")
+            if attempt < tries:
+                try:
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                    sb.sleep(5)
+                except Exception:
+                    try:
+                        sb.open(f"{BASE_URL}/login")
+                        sb.wait_for_ready_state_complete()
+                        sb.sleep(5)
+                    except Exception as e2:
+                        print(f"⚠️ 重开登录页失败: {e2}")
+    return False
+
+# v7: 登录失败时保存现场, 下次直接看截图就知道是没加载完还是被挡了
+def debug_login_snapshot(sb):
+    try:
+        sb.save_screenshot("login.png")
+        with open("login.html", "w", encoding="utf-8") as f:
+            f.write(sb.get_page_source())
+        print("💾 已保存 login.png / login.html")
+    except Exception as e:
+        print(f"⚠️ 保存登录页快照失败: {e}")
+    try:
+        txt = sb.get_page_text() or ""
+        print(f"🔍 登录页文字前 500 字: {(txt or '').strip()[:500]}")
+    except Exception as e:
+        print(f"🔍 读登录页文字失败: {e}")
+    try:
+        btns = sb.execute_script(
+            "return Array.from(document.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(t => t);"
+        ) or []
+        print(f"🔍 登录页全部按钮文字: {btns}")
+    except Exception as e:
+        print(f"🔍 列出登录页按钮失败: {e}")
+
 # 主流程
 def main():
     print("#" * 25)
@@ -478,7 +531,11 @@ def main():
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
-                sb.click('button[type="submit"]') # 点击 Continue with email 按钮
+                # v7: 原来这里只等 7 秒, run #23/#25 都是在这里失败; 改成最多等 60 秒, 重试 3 次
+                if not click_login_entry_button(sb):
+                    print("❌ 登录页提交按钮多次没等到, 判定登录失败")
+                    debug_login_snapshot(sb)
+                    raise RuntimeError("login entry button not present after retries")
                 sb.sleep(12)  # 等待页面加载
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
@@ -499,7 +556,7 @@ def main():
                 else:
                     print("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
-                sb.click('button[type="submit"]') # 点击登录按钮
+                sb.click('button[type="submit"]', timeout=30) # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
                 # v5: 账单页加载可能超时 (run #22), 最多重试 3 次, 失败即判登录失败
@@ -517,6 +574,11 @@ def main():
                     print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
+                    # v7: 登录异常时也留现场快照, 别只剩一行报错
+                    try:
+                        debug_login_snapshot(sb)
+                    except Exception:
+                        pass
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
