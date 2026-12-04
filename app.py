@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v6 (2026-12-04, 针对 run #24 到期时间未获取到):
+# - run #24 日志只有"未能提取当前到期日期", 没打印账单页文字, 根本无法判断是没加载完、
+#   日期格式对不上、还是选择器失效
+# - 修复: 登录后等账单页内容出现 (最多 30 秒, 看到日期或续期按钮才继续);
+#   每次都保存 billings.png / billings.html (工作流已上传 after_renew, 这两个也一并上传,
+#   需在 renew.yml 里加路径, 见文件末尾注释), 并把账单页文字前 1000 字和全部按钮文字打到日志里;
+#   日期提取增加去空白版匹配 (日期被拆成多块也能认), 按钮查找前先列出全部按钮;
+#   找不到按钮时 TG 不再说"无需续期", 改说"状态未知", 避免误导
 # v5 (2026-12-04, 针对 2026-12-04 run #22 登录失败):
 # - 登录提交后打开 /dash/billings 超时 (Timeout loading) + 浏览器窗口丢失
 #   (NoSuchWindowException), 且脚本没退出, 作业卡了近 4 小时
@@ -351,7 +359,15 @@ def extract_expiry_date(page_source: str) -> str:
         if match:
             # match.group(1) 现在能准确拿到完整的日期字符串
             return normalize_date(match.group(1))
-            
+
+    # v6: 去空白版匹配 — 日期在 DOM 里被拆成多块 / 中间夹了换行空格时也能认,
+    # 例如 "2026 年 12 月 7 日 到期" 去空白后变成 "2026年12月7日到期"
+    compact = re.sub(r"\s+", "", page_source or "")
+    for pattern in [r"(\d{4}年\d{1,2}月\d{1,2}日)到期", r"(\d{4}年\d{1,2}月\d{1,2}日)"]:
+        match = re.search(pattern, compact)
+        if match:
+            return normalize_date(match.group(1))
+
     return None
 
 # 优先从 DOM 的 st-meta 元素提取到期日期 (不依赖页面语言)
@@ -389,6 +405,43 @@ def open_billings_with_retry(sb, tries=3):
             if attempt < tries:
                 time.sleep(10)
     return False
+
+# v6: 等账单页内容出现, 最多 30 秒 (看到日期或续期按钮就返回 True)
+def wait_billings_content(sb, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            txt = sb.get_page_text() or ""
+        except Exception:
+            txt = ""
+        if re.search(r"\d{4}年\d{1,2}月\d{1,2}日", txt) or "续期" in txt or "Renew" in txt or "到期" in txt:
+            print("✅ 账单页内容已出现")
+            return True
+        time.sleep(2)
+    print("⚠️ 等了 30 秒账单页仍没出现日期/续期文字, 继续按现有页面处理")
+    return False
+
+# v6: 保存账单页快照并把关键信息打到日志里, 下次再失败直接看日志就知道是哪种原因
+def debug_billings_snapshot(sb):
+    try:
+        sb.save_screenshot("billings.png")
+        with open("billings.html", "w", encoding="utf-8") as f:
+            f.write(sb.get_page_source())
+        print("💾 已保存 billings.png / billings.html")
+    except Exception as e:
+        print(f"⚠️ 保存账单页快照失败: {e}")
+    try:
+        txt = sb.get_page_text() or ""
+        print(f"🔍 账单页文字前 1000 字: {(txt or '').strip()[:1000]}")
+    except Exception as e:
+        print(f"🔍 读账单页文字失败: {e}")
+    try:
+        btns = sb.execute_script(
+            "return Array.from(document.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(t => t);"
+        ) or []
+        print(f"🔍 页面全部按钮文字: {btns}")
+    except Exception as e:
+        print(f"🔍 列出页面按钮失败: {e}")
 
 # 主流程
 def main():
@@ -470,7 +523,9 @@ def main():
             return
 
         # 提取当前到期日期
-        sb.sleep(3)
+        # v6: 先等账单页内容出现 (最多 30 秒), 再保存快照+打日志, 失败时下次直接看日志就知道原因
+        wait_billings_content(sb, timeout=30)
+        debug_billings_snapshot(sb)
         try:
             page_source = sb.get_page_text() + "\n" + sb.get_page_source()
         except Exception:
@@ -747,8 +802,8 @@ def main():
                 print("ℹ️ 未找到续期按钮或倒计时，状态未知")
                 send_telegram_message(
                     format_notification(
-                        "ℹ️ 无需续期",
-                        extra="当前状态未知，请手动检查",
+                        "ℹ️ 状态未知",
+                        extra="未找到续期按钮或倒计时，请手动检查",
                         expiry_date=current_expiry or "（未获取到）"
                     )
                 )
