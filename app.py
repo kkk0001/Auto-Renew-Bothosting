@@ -1,5 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v9 (2026-12-04, 基于 v4, 针对 run #28 到期时间未获取到):
+# - v4 登录是通的 (run #28 已到账单页), 卡在取到期时间: DATE_RE 第二次定义把第一次覆盖了,
+#   丢了 YYYY/MM/DD; get_expiry_from_dom 只看 st-meta; 账单页只等 3 秒就取, 且不保存快照
+# - 修复: DATE_RE 合并为一个, 含 YYYY/MM/DD、YYYY-MM-DD、中文、英文、MM/DD/YYYY;
+#   normalize_date 补 YYYY-MM-DD; DOM 取日期先查 st-meta 再查整页文字;
+#   账单页等内容出现最多 30 秒, 再保存 billings.png / billings.html 并打印页面文字和按钮;
+#   找不到按钮时 TG 不再说"无需续期", 改说"状态未知"
 # v4 (2026-11-22, 基于 eooce/Auto-Renew-Bothosting 上游原版 + 之前 v1-v3 的修复):
 # - 中文日期/按钮/冷却倒计时识别 (上游原版没有, 中文账单页会读不到日期)
 # - 弹窗按钮按"续期 4 天"优先选, 不盲点第一个 .btn-primary
@@ -322,6 +329,10 @@ def normalize_date(date_str: str) -> str:
     m = re.search(r"([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})", date_str)
     if m and m.group(1).lower()[:3] in months:
         return f"{m.group(3)}/{months[m.group(1).lower()[:3]]:02d}/{int(m.group(2)):02d}"
+    # v9: YYYY-MM-DD (2026-12-07) -> 2026/12/07
+    m = re.search(r"(\d{4})-(\d{1,2})-(\d{1,2})", date_str)
+    if m:
+        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
     parts = date_str.split('/')
     if len(parts) == 3:
         if len(parts[2]) == 4:   # MM/DD/YYYY
@@ -330,10 +341,9 @@ def normalize_date(date_str: str) -> str:
             return f"{parts[0]}/{int(parts[1]):02d}/{int(parts[2]):02d}"
     return date_str
 
-DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})"
-
 # 获取过期日期
-DATE_RE = r"(\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
+# v9: 只有一个 DATE_RE, 别再重复定义覆盖 — 含 YYYY/MM/DD、中文、英文、MM/DD/YYYY、YYYY-MM-DD
+DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
 def extract_expiry_date(page_source: str) -> str:
     patterns = [
         r"[Ee]xpires\s*[:\-]?\s*" + DATE_RE,   # 优先匹配包含 "Expires" 的
@@ -359,7 +369,52 @@ def get_expiry_from_dom(sb) -> str:
                     return normalize_date(match.group(1))
         except Exception:
             pass
+    # v9: st-meta 里没有就查整页文字 — 日期可能在别的元素里, 别只认一个地方
+    try:
+        txt = sb.get_page_text() or ""
+        match = re.search(DATE_RE, txt)
+        if match:
+            return normalize_date(match.group(1))
+    except Exception:
+        pass
     return None
+
+# v9: 等账单页内容出现 (最多 30 秒), 别只睡 3 秒就取日期
+def wait_billings_content(sb, timeout=30):
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            txt = sb.get_page_text() or ""
+        except Exception:
+            txt = ""
+        if re.search(r"\d{4}年\d{1,2}月\d{1,2}日", txt) or "续期" in txt or "Renew" in txt or "到期" in txt:
+            print("✅ 账单页内容已出现")
+            return True
+        time.sleep(2)
+    print("⚠️ 等了 30 秒账单页仍没出现日期/续期文字, 继续按现有页面处理")
+    return False
+
+# v9: 保存账单页快照并把关键信息打到日志里, 下次再失败直接看日志就知道是哪种原因
+def debug_billings_snapshot(sb):
+    try:
+        sb.save_screenshot("billings.png")
+        with open("billings.html", "w", encoding="utf-8") as f:
+            f.write(sb.get_page_source())
+        print("💾 已保存 billings.png / billings.html")
+    except Exception as e:
+        print(f"⚠️ 保存账单页快照失败: {e}")
+    try:
+        txt = sb.get_page_text() or ""
+        print(f"🔍 账单页文字前 1000 字: {(txt or '').strip()[:1000]}")
+    except Exception as e:
+        print(f"🔍 读账单页文字失败: {e}")
+    try:
+        btns = sb.execute_script(
+            "return Array.from(document.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(t => t);"
+        ) or []
+        print(f"🔍 页面全部按钮文字: {btns}")
+    except Exception as e:
+        print(f"🔍 列出页面按钮失败: {e}")
 
 # 主流程
 def main():
@@ -441,7 +496,9 @@ def main():
             return
 
         # 提取当前到期日期
-        sb.sleep(3)
+        # v9: 先等账单页内容出现 (最多 30 秒), 再保存快照+打日志, 失败时下次直接看日志就知道原因
+        wait_billings_content(sb, timeout=30)
+        debug_billings_snapshot(sb)
         try:
             page_source = sb.get_page_text() + "\n" + sb.get_page_source()
         except Exception:
@@ -718,8 +775,8 @@ def main():
                 print("ℹ️ 未找到续期按钮或倒计时，状态未知")
                 send_telegram_message(
                     format_notification(
-                        "ℹ️ 无需续期",
-                        extra="当前状态未知，请手动检查",
+                        "ℹ️ 状态未知",
+                        extra="未找到续期按钮或倒计时，请手动检查",
                         expiry_date=current_expiry or "（未获取到）"
                     )
                 )
