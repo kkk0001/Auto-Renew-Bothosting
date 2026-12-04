@@ -54,6 +54,8 @@ jobs:
             after_renew.html
             billings.png
             billings.html
+            login.png
+            login.html
 
       - name: 🧽 清理进程和临时文件
         if: always()
