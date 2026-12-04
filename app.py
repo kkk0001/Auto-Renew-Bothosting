@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v10 (2026-12-04, 基于 v9, 针对 run #29 打开登录页 120 秒超时):
+# - run #29 里 sb.open 登录页直接 120 秒超时, 邮箱都没填到; 同一个 IP 上次 v4 还能打开,
+#   就是登录页加载时好时坏, 一次超时就判失败太亏了
+# - 修复: 打开登录页改为最多重试 3 次 (超时就等 5 秒再开一次); 登录异常时尽量保存现场;
+#   脚本结束时强制退出, 避免 chromedriver 没响应时退出卡 2 分钟 (run #29 TG 发完还卡了约 2 分钟)
 # v9 (2026-12-04, 基于 v4, 针对 run #28 到期时间未获取到):
 # - v4 登录是通的 (run #28 已到账单页), 卡在取到期时间: DATE_RE 第二次定义把第一次覆盖了,
 #   丢了 YYYY/MM/DD; get_expiry_from_dom 只看 st-meta; 账单页只等 3 秒就取, 且不保存快照
@@ -416,6 +421,29 @@ def debug_billings_snapshot(sb):
     except Exception as e:
         print(f"🔍 列出页面按钮失败: {e}")
 
+# v10: 打开登录页, 最多重试 3 次 — run #29 一次 120 秒超时就直接失败了, 太亏
+def open_login_with_retry(sb, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            print(f"🌐 打开登录页 (第 {attempt}/{tries} 次)...")
+            sb.open(f"{BASE_URL}/login")
+            sb.wait_for_ready_state_complete()
+            print("✅ 登录页已打开")
+            return True
+        except Exception as e:
+            print(f"⚠️ 打开登录页第 {attempt} 次失败: {type(e).__name__}: {str(e)[:150]}")
+            if attempt < tries:
+                sb.sleep(5)
+                try:
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                    print("✅ 刷新后登录页已打开")
+                    return True
+                except Exception as e2:
+                    print(f"⚠️ 刷新登录页也失败: {type(e2).__name__}: {str(e2)[:150]}")
+                    sb.sleep(5)
+    return False
+
 # 主流程
 def main():
     print("#" * 25)
@@ -447,9 +475,9 @@ def main():
         if EMAIL and PASSWORD:
             print("🚀 启动浏览器...")
             try:
-                print(f"🌐 访问 {BASE_URL}/login")
-                sb.open(f"{BASE_URL}/login")
-                sb.wait_for_ready_state_complete()
+                # v10: 打开登录页最多重试 3 次, run #29 一次超时就判失败太亏了
+                if not open_login_with_retry(sb):
+                    raise RuntimeError("login page load timeout after retries")
                 sb.sleep(3)
                 sb.click('button[type="submit"]') # 点击 Continue with email 按钮
                 sb.sleep(12)  # 等待页面加载
@@ -490,6 +518,14 @@ def main():
                     print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
+                    # v10: 登录异常时尽量留现场, driver 没响应就跳过, 别再卡住
+                    try:
+                        sb.save_screenshot("login.png")
+                        with open("login.html", "w", encoding="utf-8") as f:
+                            f.write(sb.get_page_source())
+                        print("💾 已保存 login.png / login.html")
+                    except Exception:
+                        print("⚠️ driver 已无响应, 保存登录页快照失败")
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
@@ -785,3 +821,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+    # v10: 强制退出, 避免 chromedriver 没响应时退出卡住 (run #29 TG 发完还卡了约 2 分钟)
+    try:
+        import sys
+        sys.stdout.flush()
+    except Exception:
+        pass
+    os._exit(0)
