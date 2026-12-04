@@ -1,32 +1,5 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# v8 (2026-12-04, 针对 run #26 登录页表单没渲染):
-# - run #26 里 v7 等了 3x60 秒, button[type="submit"] 还是没出现; 但未登录浏览器实测
-#   登录页是: 邮箱框直接可见, 唯一按钮就是 "Continue with email", 没有 Turnstile,
-#   页面标题 "Log in or create an account" — 说明表单本身没问题, 是 Actions 环境里
-#   表单有时没渲染出来, 或者那个按钮根本不是 type="submit"
-# - 修复: 不再死等 button[type="submit"]; 改等 input[type="email"] 出现 (最多 60 秒, 重试 3 次),
-#   邮箱框出现了就直接填邮箱, 再按文字点 "Continue with email" (先真实点击, 再 JS 点击兜底);
-#   如果邮箱框一直没出现, 再保存 login.png / login.html 并打印全部输入框和按钮
-# v7 (2026-12-04, 针对 run #23/#25 登录页第一步失败):
-# - 两次都是打开登录页后 7 秒内等不到 button[type="submit"] (Continue with email),
-#   邮箱密码都没填到就报错退出; 不是密码错, 是等得太短 + 失败时没留现场
-# - 修复: 登录页提交按钮改为最多等 60 秒 (轮询), 等不到就刷新/重开登录页再试, 最多 3 次;
-#   失败时保存 login.png / login.html 并打印登录页文字前 500 字和全部按钮文字;
-#   第二个登录提交按钮的点击超时也放宽到 30 秒
-# v6 (2026-12-04, 针对 run #24 到期时间未获取到):
-# - run #24 日志只有"未能提取当前到期日期", 没打印账单页文字, 根本无法判断是没加载完、
-#   日期格式对不上、还是选择器失效
-# - 修复: 登录后等账单页内容出现 (最多 30 秒, 看到日期或续期按钮才继续);
-#   每次都保存 billings.png / billings.html (工作流已上传 after_renew, 这两个也一并上传,
-#   需在 renew.yml 里加路径, 见文件末尾注释), 并把账单页文字前 1000 字和全部按钮文字打到日志里;
-#   日期提取增加去空白版匹配 (日期被拆成多块也能认), 按钮查找前先列出全部按钮;
-#   找不到按钮时 TG 不再说"无需续期", 改说"状态未知", 避免误导
-# v5 (2026-12-04, 针对 2026-12-04 run #22 登录失败):
-# - 登录提交后打开 /dash/billings 超时 (Timeout loading) + 浏览器窗口丢失
-#   (NoSuchWindowException), 且脚本没退出, 作业卡了近 4 小时
-# - 修复: 账单页打开改为最多重试 3 次 (每次 45 秒页面加载超时), 失败即判登录失败;
-#   无论成功失败, 脚本结束时强制退出进程, 不再依赖 SB 上下文清理 (窗口已关闭时它会挂起)
 # v4 (2026-11-22, 基于 eooce/Auto-Renew-Bothosting 上游原版 + 之前 v1-v3 的修复):
 # - 中文日期/按钮/冷却倒计时识别 (上游原版没有, 中文账单页会读不到日期)
 # - 弹窗按钮按"续期 4 天"优先选, 不盲点第一个 .btn-primary
@@ -373,15 +346,7 @@ def extract_expiry_date(page_source: str) -> str:
         if match:
             # match.group(1) 现在能准确拿到完整的日期字符串
             return normalize_date(match.group(1))
-
-    # v6: 去空白版匹配 — 日期在 DOM 里被拆成多块 / 中间夹了换行空格时也能认,
-    # 例如 "2026 年 12 月 7 日 到期" 去空白后变成 "2026年12月7日到期"
-    compact = re.sub(r"\s+", "", page_source or "")
-    for pattern in [r"(\d{4}年\d{1,2}月\d{1,2}日)到期", r"(\d{4}年\d{1,2}月\d{1,2}日)"]:
-        match = re.search(pattern, compact)
-        if match:
-            return normalize_date(match.group(1))
-
+            
     return None
 
 # 优先从 DOM 的 st-meta 元素提取到期日期 (不依赖页面语言)
@@ -395,141 +360,6 @@ def get_expiry_from_dom(sb) -> str:
         except Exception:
             pass
     return None
-
-# 登录后打开账单页: 最多重试 3 次, 每次 45 秒加载超时
-# run #22 就是在这里 Timeout loading + 窗口丢失, 单次打开失败不等于密码错,
-# 重试一次能排除偶发的代理/Runner 慢; 窗口已关闭 (NoSuchWindow) 则直接返回 False
-def open_billings_with_retry(sb, tries=3):
-    for attempt in range(1, tries + 1):
-        try:
-            try:
-                sb.driver.set_page_load_timeout(45)
-            except Exception:
-                pass
-            print(f"🌐 打开账单页 (第 {attempt}/{tries} 次)...")
-            sb.open(f"{BASE_URL}/dash/billings")
-            sb.wait_for_ready_state_complete()
-            sb.sleep(3)
-            return True
-        except Exception as e:
-            print(f"⚠️ 打开账单页第 {attempt} 次失败: {type(e).__name__}: {str(e)[:150]}")
-            if "NoSuchWindow" in type(e).__name__ or "already closed" in str(e):
-                print("❌ 浏览器窗口已关闭, 不再重试打开账单页")
-                return False
-            if attempt < tries:
-                time.sleep(10)
-    return False
-
-# v6: 等账单页内容出现, 最多 30 秒 (看到日期或续期按钮就返回 True)
-def wait_billings_content(sb, timeout=30):
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        try:
-            txt = sb.get_page_text() or ""
-        except Exception:
-            txt = ""
-        if re.search(r"\d{4}年\d{1,2}月\d{1,2}日", txt) or "续期" in txt or "Renew" in txt or "到期" in txt:
-            print("✅ 账单页内容已出现")
-            return True
-        time.sleep(2)
-    print("⚠️ 等了 30 秒账单页仍没出现日期/续期文字, 继续按现有页面处理")
-    return False
-
-# v6: 保存账单页快照并把关键信息打到日志里, 下次再失败直接看日志就知道是哪种原因
-def debug_billings_snapshot(sb):
-    try:
-        sb.save_screenshot("billings.png")
-        with open("billings.html", "w", encoding="utf-8") as f:
-            f.write(sb.get_page_source())
-        print("💾 已保存 billings.png / billings.html")
-    except Exception as e:
-        print(f"⚠️ 保存账单页快照失败: {e}")
-    try:
-        txt = sb.get_page_text() or ""
-        print(f"🔍 账单页文字前 1000 字: {(txt or '').strip()[:1000]}")
-    except Exception as e:
-        print(f"🔍 读账单页文字失败: {e}")
-    try:
-        btns = sb.execute_script(
-            "return Array.from(document.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(t => t);"
-        ) or []
-        print(f"🔍 页面全部按钮文字: {btns}")
-    except Exception as e:
-        print(f"🔍 列出页面按钮失败: {e}")
-
-# v8: 等邮箱框出现 (不是等 submit 按钮), 最多 60 秒; 等不到就刷新/重开登录页再试, 最多 3 次
-def wait_email_input(sb, tries=3):
-    for attempt in range(1, tries + 1):
-        try:
-            print(f"⏳ 等邮箱框出现 (第 {attempt}/{tries} 次, 最多 60 秒)...")
-            sb.wait_for_element_visible('input[type="email"]', timeout=60)
-            print("✅ 邮箱框已出现")
-            return True
-        except Exception as e:
-            print(f"⚠️ 邮箱框第 {attempt} 次没等到: {type(e).__name__}: {str(e)[:150]}")
-            if attempt < tries:
-                try:
-                    sb.refresh()
-                    sb.wait_for_ready_state_complete()
-                    sb.sleep(5)
-                except Exception:
-                    try:
-                        sb.open(f"{BASE_URL}/login")
-                        sb.wait_for_ready_state_complete()
-                        sb.sleep(5)
-                    except Exception as e2:
-                        print(f"⚠️ 重开登录页失败: {e2}")
-    return False
-
-# v8: 按文字点 "Continue with email" 按钮, 不依赖它的 type 属性
-def click_continue_with_email(sb):
-    try:
-        sb.click('button:contains("Continue with email")', timeout=30)
-        print("✅ 已点击 Continue with email")
-        return True
-    except Exception as e:
-        print(f"⚠️ 真实点击 Continue with email 失败, 改用 JS 点击: {e}")
-    try:
-        sb.execute_script(
-            "var bs = document.querySelectorAll('button');"
-            "for (var i = 0; i < bs.length; i++) {"
-            "  if ((bs[i].innerText || '').indexOf('Continue with email') !== -1) { bs[i].click(); return true; }"
-            "} return false;"
-        )
-        print("✅ 已 JS 点击 Continue with email")
-        return True
-    except Exception as e:
-        print(f"❌ JS 点击 Continue with email 也失败: {e}")
-        return False
-
-# v7: 登录失败时保存现场, 下次直接看截图就知道是没加载完还是被挡了
-def debug_login_snapshot(sb):
-    try:
-        sb.save_screenshot("login.png")
-        with open("login.html", "w", encoding="utf-8") as f:
-            f.write(sb.get_page_source())
-        print("💾 已保存 login.png / login.html")
-    except Exception as e:
-        print(f"⚠️ 保存登录页快照失败: {e}")
-    try:
-        txt = sb.get_page_text() or ""
-        print(f"🔍 登录页文字前 500 字: {(txt or '').strip()[:500]}")
-    except Exception as e:
-        print(f"🔍 读登录页文字失败: {e}")
-    try:
-        btns = sb.execute_script(
-            "return Array.from(document.querySelectorAll('button')).map(b => (b.innerText || '').trim()).filter(t => t);"
-        ) or []
-        print(f"🔍 登录页全部按钮文字: {btns}")
-    except Exception as e:
-        print(f"🔍 列出登录页按钮失败: {e}")
-    try:
-        inputs = sb.execute_script(
-            "return Array.from(document.querySelectorAll('input')).map(i => (i.type || '') + ':' + (i.name || '') + ':' + (i.placeholder || ''));"
-        ) or []
-        print(f"🔍 登录页全部输入框: {inputs}")
-    except Exception as e:
-        print(f"🔍 列出登录页输入框失败: {e}")
 
 # 主流程
 def main():
@@ -566,20 +396,11 @@ def main():
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
-                # v8: 改等邮箱框 (实测登录页邮箱框直接可见, 唯一按钮就是 Continue with email);
-                # 原来先点 submit 再填邮箱的顺序是错的 — 邮箱框出现了就直接填, 再点 Continue with email
-                if not wait_email_input(sb):
-                    print("❌ 邮箱框多次没等到, 表单没渲染出来, 判定登录失败")
-                    debug_login_snapshot(sb)
-                    raise RuntimeError("login email input not present after retries")
+                sb.click('button[type="submit"]') # 点击 Continue with email 按钮
+                sb.sleep(12)  # 等待页面加载
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
                 sb.sleep(1)
-                if not click_continue_with_email(sb):
-                    print("❌ 点 Continue with email 失败, 判定登录失败")
-                    debug_login_snapshot(sb)
-                    raise RuntimeError("click Continue with email failed")
-                sb.sleep(12)  # 等待页面加载 (下一步应该是密码框)
                 print(f"🔑 填写密码...")
                 sb.input('input[type="password"]', PASSWORD)
                 sb.sleep(3)
@@ -596,13 +417,13 @@ def main():
                 else:
                     print("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
-                sb.click('button[type="submit"]', timeout=30) # 点击登录按钮
+                sb.click('button[type="submit"]') # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
-                # v5: 账单页加载可能超时 (run #22), 最多重试 3 次, 失败即判登录失败
-                if not open_billings_with_retry(sb):
-                    print("❌ 账单页多次打开失败, 判定登录失败")
-                    raise RuntimeError("billings page load timeout after retries")
+                sb.wait_for_ready_state_complete()
+                sb.open(f"{BASE_URL}/dash/billings")
+                sb.wait_for_ready_state_complete()
+                sb.sleep(3)
                 current_url = sb.get_current_url()
                 current_title = sb.get_title()
                 print(f"📝 当前URL: {current_url}, Title: {current_title}")
@@ -614,20 +435,13 @@ def main():
                     print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
-                    # v7: 登录异常时也留现场快照, 别只剩一行报错
-                    try:
-                        debug_login_snapshot(sb)
-                    except Exception:
-                        pass
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
             return
 
         # 提取当前到期日期
-        # v6: 先等账单页内容出现 (最多 30 秒), 再保存快照+打日志, 失败时下次直接看日志就知道原因
-        wait_billings_content(sb, timeout=30)
-        debug_billings_snapshot(sb)
+        sb.sleep(3)
         try:
             page_source = sb.get_page_text() + "\n" + sb.get_page_source()
         except Exception:
@@ -904,8 +718,8 @@ def main():
                 print("ℹ️ 未找到续期按钮或倒计时，状态未知")
                 send_telegram_message(
                     format_notification(
-                        "ℹ️ 状态未知",
-                        extra="未找到续期按钮或倒计时，请手动检查",
+                        "ℹ️ 无需续期",
+                        extra="当前状态未知，请手动检查",
                         expiry_date=current_expiry or "（未获取到）"
                     )
                 )
@@ -913,13 +727,4 @@ def main():
         print("🏁 脚本执行完毕")
 
 if __name__ == "__main__":
-    # v5: 无论成功失败都强制退出进程。run #22 里窗口关闭后 SB 上下文清理会挂起,
-    # 导致作业卡近 4 小时; os._exit(0) 绕过清理, TG 通知已在 main() 里发完。
-    try:
-        main()
-    finally:
-        try:
-            sys.stdout.flush()
-        except Exception:
-            pass
-        os._exit(0)
+    main()
