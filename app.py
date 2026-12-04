@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v8 (2026-12-04, 针对 run #26 登录页表单没渲染):
+# - run #26 里 v7 等了 3x60 秒, button[type="submit"] 还是没出现; 但未登录浏览器实测
+#   登录页是: 邮箱框直接可见, 唯一按钮就是 "Continue with email", 没有 Turnstile,
+#   页面标题 "Log in or create an account" — 说明表单本身没问题, 是 Actions 环境里
+#   表单有时没渲染出来, 或者那个按钮根本不是 type="submit"
+# - 修复: 不再死等 button[type="submit"]; 改等 input[type="email"] 出现 (最多 60 秒, 重试 3 次),
+#   邮箱框出现了就直接填邮箱, 再按文字点 "Continue with email" (先真实点击, 再 JS 点击兜底);
+#   如果邮箱框一直没出现, 再保存 login.png / login.html 并打印全部输入框和按钮
 # v7 (2026-12-04, 针对 run #23/#25 登录页第一步失败):
 # - 两次都是打开登录页后 7 秒内等不到 button[type="submit"] (Continue with email),
 #   邮箱密码都没填到就报错退出; 不是密码错, 是等得太短 + 失败时没留现场
@@ -449,17 +457,16 @@ def debug_billings_snapshot(sb):
     except Exception as e:
         print(f"🔍 列出页面按钮失败: {e}")
 
-# v7: 等登录页提交按钮出现并点击, 最多 60 秒; 等不到就重开登录页再试, 最多 3 次
-def click_login_entry_button(sb, tries=3):
+# v8: 等邮箱框出现 (不是等 submit 按钮), 最多 60 秒; 等不到就刷新/重开登录页再试, 最多 3 次
+def wait_email_input(sb, tries=3):
     for attempt in range(1, tries + 1):
         try:
-            print(f"⏳ 等登录页提交按钮出现 (第 {attempt}/{tries} 次, 最多 60 秒)...")
-            sb.wait_for_element_visible('button[type="submit"]', timeout=60)
-            sb.click('button[type="submit"]', timeout=30)  # 点击 Continue with email 按钮
-            print("✅ 已点击 Continue with email")
+            print(f"⏳ 等邮箱框出现 (第 {attempt}/{tries} 次, 最多 60 秒)...")
+            sb.wait_for_element_visible('input[type="email"]', timeout=60)
+            print("✅ 邮箱框已出现")
             return True
         except Exception as e:
-            print(f"⚠️ 登录页提交按钮第 {attempt} 次没等到: {type(e).__name__}: {str(e)[:150]}")
+            print(f"⚠️ 邮箱框第 {attempt} 次没等到: {type(e).__name__}: {str(e)[:150]}")
             if attempt < tries:
                 try:
                     sb.refresh()
@@ -473,6 +480,27 @@ def click_login_entry_button(sb, tries=3):
                     except Exception as e2:
                         print(f"⚠️ 重开登录页失败: {e2}")
     return False
+
+# v8: 按文字点 "Continue with email" 按钮, 不依赖它的 type 属性
+def click_continue_with_email(sb):
+    try:
+        sb.click('button:contains("Continue with email")', timeout=30)
+        print("✅ 已点击 Continue with email")
+        return True
+    except Exception as e:
+        print(f"⚠️ 真实点击 Continue with email 失败, 改用 JS 点击: {e}")
+    try:
+        sb.execute_script(
+            "var bs = document.querySelectorAll('button');"
+            "for (var i = 0; i < bs.length; i++) {"
+            "  if ((bs[i].innerText || '').indexOf('Continue with email') !== -1) { bs[i].click(); return true; }"
+            "} return false;"
+        )
+        print("✅ 已 JS 点击 Continue with email")
+        return True
+    except Exception as e:
+        print(f"❌ JS 点击 Continue with email 也失败: {e}")
+        return False
 
 # v7: 登录失败时保存现场, 下次直接看截图就知道是没加载完还是被挡了
 def debug_login_snapshot(sb):
@@ -495,6 +523,13 @@ def debug_login_snapshot(sb):
         print(f"🔍 登录页全部按钮文字: {btns}")
     except Exception as e:
         print(f"🔍 列出登录页按钮失败: {e}")
+    try:
+        inputs = sb.execute_script(
+            "return Array.from(document.querySelectorAll('input')).map(i => (i.type || '') + ':' + (i.name || '') + ':' + (i.placeholder || ''));"
+        ) or []
+        print(f"🔍 登录页全部输入框: {inputs}")
+    except Exception as e:
+        print(f"🔍 列出登录页输入框失败: {e}")
 
 # 主流程
 def main():
@@ -531,15 +566,20 @@ def main():
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
-                # v7: 原来这里只等 7 秒, run #23/#25 都是在这里失败; 改成最多等 60 秒, 重试 3 次
-                if not click_login_entry_button(sb):
-                    print("❌ 登录页提交按钮多次没等到, 判定登录失败")
+                # v8: 改等邮箱框 (实测登录页邮箱框直接可见, 唯一按钮就是 Continue with email);
+                # 原来先点 submit 再填邮箱的顺序是错的 — 邮箱框出现了就直接填, 再点 Continue with email
+                if not wait_email_input(sb):
+                    print("❌ 邮箱框多次没等到, 表单没渲染出来, 判定登录失败")
                     debug_login_snapshot(sb)
-                    raise RuntimeError("login entry button not present after retries")
-                sb.sleep(12)  # 等待页面加载
+                    raise RuntimeError("login email input not present after retries")
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
                 sb.sleep(1)
+                if not click_continue_with_email(sb):
+                    print("❌ 点 Continue with email 失败, 判定登录失败")
+                    debug_login_snapshot(sb)
+                    raise RuntimeError("click Continue with email failed")
+                sb.sleep(12)  # 等待页面加载 (下一步应该是密码框)
                 print(f"🔑 填写密码...")
                 sb.input('input[type="password"]', PASSWORD)
                 sb.sleep(3)
