@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v5 (2026-12-04, 针对 2026-12-04 run #22 登录失败):
+# - 登录提交后打开 /dash/billings 超时 (Timeout loading) + 浏览器窗口丢失
+#   (NoSuchWindowException), 且脚本没退出, 作业卡了近 4 小时
+# - 修复: 账单页打开改为最多重试 3 次 (每次 45 秒页面加载超时), 失败即判登录失败;
+#   无论成功失败, 脚本结束时强制退出进程, 不再依赖 SB 上下文清理 (窗口已关闭时它会挂起)
 # v4 (2026-11-22, 基于 eooce/Auto-Renew-Bothosting 上游原版 + 之前 v1-v3 的修复):
 # - 中文日期/按钮/冷却倒计时识别 (上游原版没有, 中文账单页会读不到日期)
 # - 弹窗按钮按"续期 4 天"优先选, 不盲点第一个 .btn-primary
@@ -361,6 +366,30 @@ def get_expiry_from_dom(sb) -> str:
             pass
     return None
 
+# 登录后打开账单页: 最多重试 3 次, 每次 45 秒加载超时
+# run #22 就是在这里 Timeout loading + 窗口丢失, 单次打开失败不等于密码错,
+# 重试一次能排除偶发的代理/Runner 慢; 窗口已关闭 (NoSuchWindow) 则直接返回 False
+def open_billings_with_retry(sb, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            try:
+                sb.driver.set_page_load_timeout(45)
+            except Exception:
+                pass
+            print(f"🌐 打开账单页 (第 {attempt}/{tries} 次)...")
+            sb.open(f"{BASE_URL}/dash/billings")
+            sb.wait_for_ready_state_complete()
+            sb.sleep(3)
+            return True
+        except Exception as e:
+            print(f"⚠️ 打开账单页第 {attempt} 次失败: {type(e).__name__}: {str(e)[:150]}")
+            if "NoSuchWindow" in type(e).__name__ or "already closed" in str(e):
+                print("❌ 浏览器窗口已关闭, 不再重试打开账单页")
+                return False
+            if attempt < tries:
+                time.sleep(10)
+    return False
+
 # 主流程
 def main():
     print("#" * 25)
@@ -420,10 +449,10 @@ def main():
                 sb.click('button[type="submit"]') # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
-                sb.wait_for_ready_state_complete()
-                sb.open(f"{BASE_URL}/dash/billings")
-                sb.wait_for_ready_state_complete()
-                sb.sleep(3)
+                # v5: 账单页加载可能超时 (run #22), 最多重试 3 次, 失败即判登录失败
+                if not open_billings_with_retry(sb):
+                    print("❌ 账单页多次打开失败, 判定登录失败")
+                    raise RuntimeError("billings page load timeout after retries")
                 current_url = sb.get_current_url()
                 current_title = sb.get_title()
                 print(f"📝 当前URL: {current_url}, Title: {current_title}")
@@ -727,4 +756,13 @@ def main():
         print("🏁 脚本执行完毕")
 
 if __name__ == "__main__":
-    main()
+    # v5: 无论成功失败都强制退出进程。run #22 里窗口关闭后 SB 上下文清理会挂起,
+    # 导致作业卡近 4 小时; os._exit(0) 绕过清理, TG 通知已在 main() 里发完。
+    try:
+        main()
+    finally:
+        try:
+            sys.stdout.flush()
+        except Exception:
+            pass
+        os._exit(0)
