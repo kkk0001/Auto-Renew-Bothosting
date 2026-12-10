@@ -1,5 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
+# v12 (2026-12-10, 基于 v11, 续成功通知一定带可续期时间):
+# - 今天手动跑 v10 续成功了, TG 只有"到期日期已更新", 还是没有可续期时间那一行
+#   (v10 续完只认"续期冷却/Renew in", 不认页面上的"23:56:12 后可续期"; v11 修了这
+#   一处但一直没同步到仓库, 所以今天跑的还是 v10)
+# - v12 = v11 的三处修复 + 兜底: 续完页面给了倒计时就用页面的 (精确到分钟, 如 23h56min 后);
+#   页面没给倒计时、但到期日期已更新时, 从新到期日推: 到期 = 续期日 + 4 天, 可续期 =
+#   到期前 3 天 = 续期日 + 1 天, 所以是约 24 小时后, 标"约"不装精确; 复查确认的分支也一样
+# - 未到续期时间的通知本来就有可续期时间那一行, 这次没动
+# v11 (2026-12-04, 基于 v10, 三处修复):
+# - (1) run #31 又掉回 7 秒等不到 button[type="submit"] 的老坑: v10 是基于 v4 改的, v8 的
+#   "等邮箱框再填"修复没带过来; 这次合回来: 等 input[type="email"] 出现再填邮箱, 再按文字点
+#   "Continue with email", 不再死等 button[type="submit"]
+# - (2) 账单页加载超时窗口关闭 (run #30 / run #22): 打开账单页改为 45 秒超时、最多重试 3 次,
+#   窗口已关闭就不再重试; 原来直接 sb.open 一次超时就全失败了
+# - (3) 续成功后 TG 没有可续期时间: 续完找新倒计时的正则只认"续期冷却/Renew in", 没认页面上的
+#   "23:56:12 后可续期" — 这次加上, 续完就能拿到可续期时间了
 # v10 (2026-12-04, 基于 v9, 针对 run #29 打开登录页 120 秒超时):
 # - run #29 里 sb.open 登录页直接 120 秒超时, 邮箱都没填到; 同一个 IP 上次 v4 还能打开,
 #   就是登录页加载时好时坏, 一次超时就判失败太亏了
@@ -319,6 +335,21 @@ def format_countdown(countdown_str: str) -> str:
     except:
         return countdown_str
 
+# v12: 续成功后页面没给倒计时时的兜底: 到期 = 续期日 + 4 天, 可续期 = 到期前 3 天
+# = 续期日 + 1 天, 所以从现在起大约 24 小时后; 到期日只有日期没有时刻, 标"约"不装精确
+def fallback_renew_countdown(new_expiry: str) -> str:
+    try:
+        y, m, d = (int(x) for x in new_expiry.split("/"))
+        unlock = datetime(y, m, d) - timedelta(days=3)
+        now_bj = time.gmtime(time.time() + 8 * 3600)
+        today = datetime(now_bj.tm_year, now_bj.tm_mon, now_bj.tm_mday)
+        days = (unlock - today).days
+        if days <= 0:
+            return "约24h"
+        return f"约{days * 24}h"
+    except Exception:
+        return "约24h"
+
 # 归一化日期为 YYYY/MM/DD
 def normalize_date(date_str: str) -> str:
     # 中文: 2026年11月18日 -> 2026/11/18
@@ -444,6 +475,73 @@ def open_login_with_retry(sb, tries=3):
                     sb.sleep(5)
     return False
 
+# v11: 等邮箱框出现 (不是等 submit 按钮), 最多 60 秒; 等不到就刷新/重开登录页再试, 最多 3 次
+def wait_email_input(sb, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            print(f"⏳ 等邮箱框出现 (第 {attempt}/{tries} 次, 最多 60 秒)...")
+            sb.wait_for_element_visible('input[type="email"]', timeout=60)
+            print("✅ 邮箱框已出现")
+            return True
+        except Exception as e:
+            print(f"⚠️ 邮箱框第 {attempt} 次没等到: {type(e).__name__}: {str(e)[:150]}")
+            if attempt < tries:
+                try:
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                    sb.sleep(5)
+                except Exception:
+                    try:
+                        sb.open(f"{BASE_URL}/login")
+                        sb.wait_for_ready_state_complete()
+                        sb.sleep(5)
+                    except Exception as e2:
+                        print(f"⚠️ 重开登录页失败: {e2}")
+    return False
+
+# v11: 按文字点 "Continue with email" 按钮, 不依赖它的 type 属性
+def click_continue_with_email(sb):
+    try:
+        sb.click('button:contains("Continue with email")', timeout=30)
+        print("✅ 已点击 Continue with email")
+        return True
+    except Exception as e:
+        print(f"⚠️ 真实点击 Continue with email 失败, 改用 JS 点击: {e}")
+    try:
+        sb.execute_script(
+            "var bs = document.querySelectorAll('button');"
+            "for (var i = 0; i < bs.length; i++) {"
+            "  if ((bs[i].innerText || '').indexOf('Continue with email') !== -1) { bs[i].click(); return true; }"
+            "} return false;"
+        )
+        print("✅ 已 JS 点击 Continue with email")
+        return True
+    except Exception as e:
+        print(f"❌ JS 点击 Continue with email 也失败: {e}")
+        return False
+
+# v11: 打开账单页, 45 秒超时、最多重试 3 次; 窗口已关闭就不再重试
+def open_billings_with_retry(sb, tries=3):
+    for attempt in range(1, tries + 1):
+        try:
+            try:
+                sb.driver.set_page_load_timeout(45)
+            except Exception:
+                pass
+            print(f"🌐 打开账单页 (第 {attempt}/{tries} 次)...")
+            sb.open(f"{BASE_URL}/dash/billings")
+            sb.wait_for_ready_state_complete()
+            sb.sleep(3)
+            return True
+        except Exception as e:
+            print(f"⚠️ 打开账单页第 {attempt} 次失败: {type(e).__name__}: {str(e)[:150]}")
+            if "NoSuchWindow" in type(e).__name__ or "already closed" in str(e):
+                print("❌ 浏览器窗口已关闭, 不再重试打开账单页")
+                return False
+            if attempt < tries:
+                time.sleep(10)
+    return False
+
 # 主流程
 def main():
     print("#" * 25)
@@ -478,12 +576,15 @@ def main():
                 # v10: 打开登录页最多重试 3 次, run #29 一次超时就判失败太亏了
                 if not open_login_with_retry(sb):
                     raise RuntimeError("login page load timeout after retries")
-                sb.sleep(3)
-                sb.click('button[type="submit"]') # 点击 Continue with email 按钮
-                sb.sleep(12)  # 等待页面加载
+                # v11: 改等邮箱框 (v8 的修复, v10 丢了): 邮箱框出现了就直接填, 再按文字点 Continue with email
+                if not wait_email_input(sb):
+                    raise RuntimeError("login email input not present after retries")
                 print(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
                 sb.sleep(1)
+                if not click_continue_with_email(sb):
+                    raise RuntimeError("click Continue with email failed")
+                sb.sleep(12)  # 等待页面加载 (下一步应该是密码框)
                 print(f"🔑 填写密码...")
                 sb.input('input[type="password"]', PASSWORD)
                 sb.sleep(3)
@@ -500,13 +601,12 @@ def main():
                 else:
                     print("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
-                sb.click('button[type="submit"]') # 点击登录按钮
+                sb.click('button[type="submit"]', timeout=30) # 点击登录按钮
                 print("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
-                sb.wait_for_ready_state_complete()
-                sb.open(f"{BASE_URL}/dash/billings")
-                sb.wait_for_ready_state_complete()
-                sb.sleep(3)
+                # v11: 打开账单页 45 秒超时、最多重试 3 次, 别一次超时就全失败
+                if not open_billings_with_retry(sb):
+                    raise RuntimeError("billings page load timeout after retries")
                 current_url = sb.get_current_url()
                 current_title = sb.get_title()
                 print(f"📝 当前URL: {current_url}, Title: {current_title}")
@@ -741,7 +841,8 @@ def main():
             except Exception:
                 new_page_text = sb.get_page_source()
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in|续期冷却|冷却)\s*[:：]?\s*(\d{1,2}:\d{2}:\d{2})", new_page_text)
+            # v11: 续完找倒计时也要认 "23:56:12 后可续期" 这种写法, 不然 TG 里没有可续期时间
+            new_match = re.search(r"(?:Renewal cooldown|Renew in|续期冷却|冷却)\s*[:：]?\s*(\d{1,2}:\d{2}:\d{2})", new_page_text) or re.search(r"(\d{1,2}:\d{2}:\d{2})\s*后可续期", new_page_text)
             if new_match:
                 new_countdown = new_match.group(1)
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
@@ -760,7 +861,7 @@ def main():
                     send_telegram_message(
                         format_notification(
                             "✅ 续期成功",
-                            extra="到期日期已更新",
+                            extra=f"⏱️ 可续期时间: {fallback_renew_countdown(new_expiry)}后",
                             expiry_date=new_expiry
                         )
                     )
@@ -782,7 +883,7 @@ def main():
                         send_telegram_message(
                             format_notification(
                                 "✅ 续期成功",
-                                extra="到期日期已更新 (复查确认)",
+                                extra=f"⏱️ 可续期时间: {fallback_renew_countdown(_ex2)}后 (复查确认)",
                                 expiry_date=_ex2
                             )
                         )
