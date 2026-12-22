@@ -34,6 +34,31 @@ jobs:
         run: |
           bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
 
+      - name: 🌐 WARP 兜底代理
+        if: env.IS_PROXY != 'true'
+        continue-on-error: true
+        run: |
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ noble main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update
+          sudo apt-get install -y cloudflare-warp
+          warp-cli --accept-tos registration new
+          warp-cli --accept-tos mode proxy
+          warp-cli --accept-tos proxy port 40000
+          warp-cli --accept-tos connect
+          for i in 1 2 3 4 5; do
+            if curl -x socks5://127.0.0.1:40000 -s --max-time 15 https://api.ipify.org; then
+              echo ""
+              echo "✅ WARP 代理连接成功"
+              echo "IS_PROXY=true" >> $GITHUB_ENV
+              echo "PROXY_SERVER=socks5://127.0.0.1:40000" >> $GITHUB_ENV
+              exit 0
+            fi
+            echo "🟡 WARP 尝试 $i/5..."
+            sleep 5
+          done
+          echo "❌ WARP 代理连接失败"
+
       - name: 🚀 运行续期脚本
         env:
           EMAIL: ${{ secrets.EMAIL }}
