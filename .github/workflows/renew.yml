@@ -27,29 +27,58 @@ jobs:
           pip install seleniumbase requests
           seleniumbase install chromedriver
 
-      - name: 🌐 设置 WARP 代理
+      - name: 🌐 设置 mihomo 家宽代理
         continue-on-error: true
+        env:
+          SUB_URL: ${{ secrets.SUB_URL }}
         run: |
-          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ noble main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
-          sudo apt-get update
-          sudo apt-get install -y cloudflare-warp
-          warp-cli --accept-tos registration new
-          warp-cli --accept-tos mode proxy
-          warp-cli --accept-tos proxy port 40000
-          warp-cli --accept-tos connect
-          for i in 1 2 3 4 5; do
-            if curl -x socks5://127.0.0.1:40000 -s --max-time 15 https://api.ipify.org; then
-              echo ""
-              echo "✅ WARP 代理连接成功"
+          pip install pyyaml -q
+          URL=$(echo "$SUB_URL" | sed -E 's/target=[^&]*/target=vg/')
+          curl -fsSL -A "clash-verge/1.0" "$URL" -o sub.yaml
+          python3 - <<'PY'
+          import yaml
+          d = yaml.safe_load(open('sub.yaml'))
+          proxies = {p['name']: p for p in d.get('proxies', [])}
+          home = [p for p in d.get('proxies', []) if '家宽' in p.get('name','')]
+          order = {'US':0,'JP':1,'KR':2}
+          home.sort(key=lambda p: order.get(p['name'].split('-')[0].strip('🏠 '), 9))
+          home = home[:12]
+          cf_names = []
+          for g in d.get('proxy-groups', []):
+              if g.get('name') == '⚡ CF前置':
+                  cf_names = g.get('proxies', [])
+          cf = [proxies[n] for n in cf_names if n in proxies][:200]
+          print('家宽节点:', [p['name'] for p in home])
+          print('CF前置节点数:', len(cf))
+          out = {'mixed-port':1080,'allow-lan':False,'mode':'global','log-level':'warning',
+                 'external-controller':'127.0.0.1:9090','proxies':cf+home,
+                 'proxy-groups':[
+                   {'name':'⚡ CF前置','type':'url-test','url':'https://www.gstatic.com/generate_204','interval':300,'proxies':[p['name'] for p in cf]},
+                   {'name':'GLOBAL','type':'select','proxies':[p['name'] for p in home]}]}
+          yaml.safe_dump(out, open('mihomo.yaml','w'), allow_unicode=True, sort_keys=False)
+          open('home-names.txt','w').write('\n'.join(p['name'] for p in home))
+          PY
+          rm -f sub.yaml
+          TAG=$(curl -s https://api.github.com/repos/MetaCubeX/mihomo/releases/latest | jq -r .tag_name)
+          echo "mihomo $TAG"
+          curl -fsSL -o mihomo.gz https://github.com/MetaCubeX/mihomo/releases/download/$TAG/mihomo-linux-amd64-$TAG.gz
+          gunzip -f mihomo.gz && chmod +x mihomo
+          ./mihomo -f mihomo.yaml > mihomo.log 2>&1 &
+          sleep 5
+          while IFS= read -r NODE; do
+            curl -s -X PUT http://127.0.0.1:9090/proxies/GLOBAL -H 'Content-Type: application/json' -d "{\"name\":\"$NODE\"}" > /dev/null
+            sleep 3
+            IP=$(curl -x socks5h://127.0.0.1:1080 -s --max-time 20 https://api.ipify.org || true)
+            echo "节点 $NODE 出口: ${IP:-失败}"
+            if [ -n "$IP" ]; then
+              echo "✅ 家宽代理连接成功: $NODE $IP"
               echo "IS_PROXY=true" >> $GITHUB_ENV
-              echo "PROXY_SERVER=socks5://127.0.0.1:40000" >> $GITHUB_ENV
+              echo "PROXY_SERVER=socks5://127.0.0.1:1080" >> $GITHUB_ENV
               exit 0
             fi
-            echo "🟡 WARP 尝试 $i/5..."
-            sleep 5
-          done
-          echo "❌ WARP 代理连接失败"
+          done < home-names.txt
+          echo "❌ 家宽代理全部失败，日志尾部:"
+          tail -20 mihomo.log || true
 
       - name: 🚀 运行续期脚本
         env:
