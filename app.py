@@ -450,7 +450,7 @@ def main():
                 if sb.is_element_visible(selector):
                     button_text = sb.get_text(selector)
                     # "Renew in HH:MM:SS" / "Renewal cooldown HH:MM:SS" 都表示冷却中, 时间为距可续期的剩余时长
-                    match = re.search(r"(?:Renew in|Renewal cooldown|续期冷却|后可续期|可续期时间?)\s*[:：]?\s*(\d{1,2}:\d{2}:\d{2})", button_text, re.I)
+                    match = re.search(r"(\d{1,2}:\d{2}:\d{2})", button_text)
                     if match:
                         countdown_text = match.group(1)
                         print(f"⏳ 续期冷却中, 未到续期时间: '{button_text}'")
@@ -520,7 +520,7 @@ def main():
             except Exception:
                 new_page_text = sb.get_page_source()
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in|续期冷却|后可续期|可续期时间?)\s*[:：]?\s*(\d{1,2}:\d{2}:\d{2})", new_page_text)
+            new_match = re.search(r"(\d{1,2}:\d{2}:\d{2})", new_page_text)
             if new_match:
                 new_countdown = new_match.group(1)
                 print(f"✅ 续期成功！新的倒计时: {new_countdown}")
