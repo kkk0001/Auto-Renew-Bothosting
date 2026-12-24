@@ -305,7 +305,7 @@ def normalize_date(date_str: str) -> str:
     m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日", date_str)
     if m:
         return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
-        parts = date_str.split('/')
+    parts = date_str.split('/')
     if len(parts) == 3:
         if len(parts[2]) == 4:   # MM/DD/YYYY
             return f"{parts[2]}/{int(parts[0]):02d}/{int(parts[1]):02d}"
