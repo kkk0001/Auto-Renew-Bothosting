@@ -34,7 +34,7 @@ jobs:
         run: |
           pip install pyyaml -q
           URL=$(echo "$SUB_URL" | sed -E 's/target=[^&]*/target=vg/')
-          curl -fsSL -A "clash-verge/1.0" "$URL" -o sub.yaml
+          curl -fsSL --retry 5 --retry-delay 10 --retry-all-errors -A "clash-verge/1.0" "$URL" -o sub.yaml
           python3 - <<'PY'
           import yaml
           d = yaml.safe_load(open('sub.yaml'))
