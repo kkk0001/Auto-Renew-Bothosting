@@ -28,6 +28,7 @@ jobs:
           seleniumbase install chromedriver
 
       - name: 🌐 设置 mihomo 家宽代理
+        id: mihomo
         continue-on-error: true
         env:
           SUB_URL: ${{ secrets.SUB_URL }}
@@ -80,6 +81,81 @@ jobs:
           done < home-names.txt
           echo "❌ 家宽代理全部失败，日志尾部:"
           tail -20 mihomo.log || true
+
+      - name: ⚙ 设置代理 (sing-box NODE_LINK 兜底)
+        if: steps.mihomo.outcome == 'failure'
+        continue-on-error: true
+        env:
+          NODE_LINK: ${{ secrets.NODE_LINK }}
+        run: |
+          if [ -z "$NODE_LINK" ]; then echo "NODE_LINK 未设置, 跳过兜底"; exit 1; fi
+          python3 - <<'PY'
+          import os, json, base64
+          from urllib.parse import urlparse, parse_qs, unquote
+          link = os.environ['NODE_LINK'].strip().splitlines()[0].strip()
+          u = urlparse(link); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+          scheme = u.scheme.lower(); host = u.hostname; port = u.port or 443
+          user = unquote(u.username or ''); pwd = unquote(u.password or '')
+          tls = {'enabled': True, 'server_name': q.get('sni') or q.get('peer') or host,
+                 'insecure': q.get('allowInsecure') == '1' or q.get('insecure') == '1'}
+          if q.get('fp'): tls['utls'] = {'enabled': True, 'fingerprint': q['fp']}
+          if q.get('pbk'):
+              tls['reality'] = {'enabled': True, 'public_key': q['pbk'], 'short_id': q.get('sid', '')}
+          transport = None
+          net = q.get('type') or q.get('net') or 'tcp'
+          if net == 'ws':
+              transport = {'type': 'ws', 'path': q.get('path', '/'),
+                           'headers': {'Host': q.get('host', host)}}
+          elif net == 'grpc':
+              transport = {'type': 'grpc', 'service_name': q.get('serviceName', '')}
+          out = {'type': scheme, 'tag': 'proxy', 'server': host, 'server_port': port}
+          if scheme == 'vless':
+              out['uuid'] = user
+              if q.get('flow'): out['flow'] = q['flow']
+              if q.get('security') in ('tls', 'reality'): out['tls'] = tls
+          elif scheme == 'trojan':
+              out['password'] = user; out['tls'] = tls
+          elif scheme == 'vmess':
+              d = json.loads(base64.b64decode(link[8:] + '=='))
+              out.update(server=d['add'], server_port=int(d['port']), uuid=d['id'],
+                         security=d.get('scy') or 'auto', alter_id=int(d.get('aid') or 0))
+              if d.get('tls') == 'tls':
+                  tls['server_name'] = d.get('sni') or d.get('host') or d['add']; out['tls'] = tls
+              if d.get('net') == 'ws':
+                  transport = {'type': 'ws', 'path': d.get('path', '/'),
+                               'headers': {'Host': d.get('host', d['add'])}}
+          elif scheme in ('ss', 'shadowsocks'):
+              out['type'] = 'shadowsocks'
+              if not pwd:
+                  dec = base64.b64decode(user + '==').decode(); user, pwd = dec.split(':', 1)
+              out['method'] = user; out['password'] = pwd
+          elif scheme in ('hysteria2', 'hy2'):
+              out['type'] = 'hysteria2'; out['password'] = user; out['tls'] = tls
+          else:
+              raise SystemExit(f'不支持的 NODE_LINK 协议: {scheme}')
+          if transport: out['transport'] = transport
+          cfg = {'log': {'level': 'warning'},
+                 'inbounds': [{'type': 'socks', 'tag': 'socks-in',
+                               'listen': '127.0.0.1', 'listen_port': 1080}],
+                 'outbounds': [out, {'type': 'direct', 'tag': 'direct'}],
+                 'route': {'final': 'proxy'}}
+          json.dump(cfg, open('sing-box-config.json', 'w'))
+          print('sing-box 配置已生成:', out['type'], host, port)
+          PY
+          VER=$(curl -fsSL https://api.github.com/repos/SagerNet/sing-box/releases/latest | grep -o '"tag_name": *"v[^"]*"' | head -1 | cut -d'"' -f4)
+          VER=${VER:-v1.12.12}
+          curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${VER}/sing-box-${VER#v}-linux-amd64.tar.gz" -o sb.tar.gz
+          tar xzf sb.tar.gz
+          mv sing-box-*/sing-box ./sing-box
+          ./sing-box run -c sing-box-config.json > sing-box.log 2>&1 &
+          for i in $(seq 1 15); do
+            IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:1080 https://api.ipify.org || true)
+            [ -n "$IP" ] && break; sleep 2
+          done
+          if [ -z "$IP" ]; then echo "❌ NODE_LINK 兜底出口失败"; tail -20 sing-box.log; exit 1; fi
+          echo "✅ NODE_LINK 兜底代理出口: $IP"
+          echo "IS_PROXY=true" >> "$GITHUB_ENV"
+          echo "PROXY_SERVER=socks5://127.0.0.1:1080" >> "$GITHUB_ENV"
 
       - name: 🚀 运行续期脚本
         env:
