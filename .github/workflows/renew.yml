@@ -67,6 +67,24 @@ jobs:
           gunzip -f mihomo.gz && chmod +x mihomo
           ./mihomo -f mihomo.yaml > mihomo.log 2>&1 &
           sleep 5
+          python3 - <<'PYEOF'
+          import concurrent.futures, json, urllib.parse, urllib.request
+          names=[l.strip() for l in open('home-names.txt') if l.strip()]
+          def delay(n):
+              u='http://127.0.0.1:9090/proxies/'+urllib.parse.quote(n,safe='')+'/delay?url='+urllib.parse.quote('https://www.gstatic.com/generate_204',safe='')+'&timeout=5000'
+              try:
+                  with urllib.request.urlopen(u,timeout=8) as r:
+                      return n,json.load(r).get('delay')
+              except Exception:
+                  return n,None
+          with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
+              res=list(ex.map(delay,names))
+          for n,d in res: print(f'家宽延迟 {n}: {d if d else "失败"}ms')
+          ok=sorted([x for x in res if x[1]],key=lambda x:x[1])
+          ordered=[n for n,_ in ok]+[n for n,d in res if not d]
+          open('home-names.txt','w').write('\n'.join(ordered))
+          print('家宽测速排序:',ordered)
+          PYEOF
           while IFS= read -r NODE; do
             curl -s -X PUT http://127.0.0.1:9090/proxies/GLOBAL -H 'Content-Type: application/json' -d "{\"name\":\"$NODE\"}" > /dev/null
             sleep 3
