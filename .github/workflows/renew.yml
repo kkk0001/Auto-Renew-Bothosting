@@ -43,7 +43,14 @@ jobs:
           home = [p for p in d.get('proxies', []) if '家宽' in p.get('name','')]
           order = {'US':0,'JP':1,'KR':2}
           home.sort(key=lambda p: order.get(p['name'].split('-')[0].strip('🏠 '), 9))
-          home = home[:12]
+          cnt = {}
+          picked = []
+          for p in home:
+              n = p['name'].upper()
+              r = 'US' if ('US' in n or '🇺🇸' in p['name']) else 'JP' if ('JP' in n or '🇯🇵' in p['name']) else 'KR' if ('KR' in n or '🇰🇷' in p['name']) else 'OTHER'
+              if cnt.get(r, 0) < 5:
+                  picked.append(p); cnt[r] = cnt.get(r, 0) + 1
+          home = picked
           cf_names = []
           for g in d.get('proxy-groups', []):
               if g.get('name') == '⚡ CF前置':
