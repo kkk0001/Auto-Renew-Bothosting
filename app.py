@@ -621,13 +621,13 @@ def normalize_date(date_str: str) -> str:
     m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日", date_str)
     if m:
         return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
-    parts = date_str.split('/')
+    parts = re.split(r'[/-]', date_str)
     if len(parts) == 3:
         if len(parts[2]) == 4:   # MM/DD/YYYY
             return f"{parts[2]}/{int(parts[0]):02d}/{int(parts[1]):02d}"
         if len(parts[0]) == 4:   # YYYY/MM/DD
             return f"{parts[0]}/{int(parts[1]):02d}/{int(parts[2]):02d}"
-    return date_str
+    m = re.match(r"(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", date_str); return f"{m.group(3)}/{'JanFebMarAprMayJunJulAugSepOctNovDec'.index(m.group(2)[:3].title())//3+1:02d}/{int(m.group(1)):02d}" if m else date_str
 
 DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})"
 
@@ -767,7 +767,7 @@ def main():
             page_source = sb.get_page_source()
         current_expiry = get_expiry_from_dom(sb) or extract_expiry_date(page_source)
         if current_expiry:
-            print(f"📅 当前到期日期: {current_expiry}")
+            print(f"📅 到期时间: {current_expiry}")
         else:
             print("⚠️ 未能提取当前到期日期")
 
