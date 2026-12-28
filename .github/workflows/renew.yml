@@ -99,6 +99,7 @@ jobs:
           done < home-names.txt
           echo "❌ 家宽代理全部失败，日志尾部:"
           tail -20 mihomo.log || true
+          exit 1
 
       - name: ⚙ 设置代理 (sing-box NODE_LINK 兜底)
         if: steps.mihomo.outcome == 'failure'
@@ -106,6 +107,7 @@ jobs:
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
+          pkill -f mihomo || true
           if [ -z "$NODE_LINK" ]; then echo "NODE_LINK 未设置, 跳过兜底"; exit 1; fi
           python3 - <<'PY'
           import os, json, base64
