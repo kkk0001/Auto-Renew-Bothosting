@@ -102,12 +102,12 @@ jobs:
           exit 1
 
       - name: ⚙ 设置代理 (sing-box NODE_LINK 兜底)
-        if: steps.mihomo.outcome == 'failure'
+        if: ${{ !cancelled() }}
         continue-on-error: true
         env:
           NODE_LINK: ${{ secrets.NODE_LINK }}
         run: |
-          pkill -f mihomo || true
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then pkill -f mihomo || true; fi
           if [ -z "$NODE_LINK" ]; then echo "NODE_LINK 未设置, 跳过兜底"; exit 1; fi
           python3 - <<'PY'
           import os, json, base64
@@ -167,13 +167,13 @@ jobs:
           curl -fsSL "https://github.com/SagerNet/sing-box/releases/download/${VER}/sing-box-${VER#v}-linux-amd64.tar.gz" -o sb.tar.gz
           tar xzf sb.tar.gz
           mv sing-box-*/sing-box ./sing-box
-          ./sing-box run -c sing-box-config.json > sing-box.log 2>&1 &
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then ./sing-box run -c sing-box-config.json > sing-box.log 2>&1 & else echo "ℹ️ 家宽代理正常，sing-box NODE_LINK 已准备暂不启动，两次 Turnstile 未通过时兜底"; fi
           for i in $(seq 1 15); do
             IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:1080 https://api.ipify.org || true)
             [ -n "$IP" ] && break; sleep 2
           done
-          if [ -z "$IP" ]; then echo "❌ NODE_LINK 兜底出口失败"; tail -20 sing-box.log; exit 1; fi
-          echo "✅ NODE_LINK 兜底代理出口: $IP"
+          if [ -z "$IP" ] && [ "${{ steps.mihomo.outcome }}" = "failure" ]; then echo "❌ NODE_LINK 兜底出口失败"; tail -20 sing-box.log; exit 1; fi
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then echo "✅ NODE_LINK 兜底代理出口: $IP"; else echo "✅ 当前家宽代理出口: $IP"; fi
           echo "IS_PROXY=true" >> "$GITHUB_ENV"
           echo "PROXY_SERVER=socks5://127.0.0.1:1080" >> "$GITHUB_ENV"
 
@@ -184,7 +184,7 @@ jobs:
           TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
           TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
         run: |
-          xvfb-run --auto-servernum python3 app.py
+          if [ "${{ steps.mihomo.outcome }}" = "failure" ]; then echo "🔁 家宽代理不可用，已走 sing-box NODE_LINK 兜底，直接运行"; xvfb-run --auto-servernum python3 app.py; exit $?; fi; echo "▶️ 第1次尝试（家宽代理）"; rc=0; DEFER_TG_FAILURE=1 xvfb-run --auto-servernum python3 app.py || rc=$?; if [ $rc -eq 2 ]; then echo "⚠️ 第1次 Turnstile 未通过，继续第2次"; rc=0; DEFER_TG_FAILURE=1 xvfb-run --auto-servernum python3 app.py || rc=$?; fi; if [ $rc -eq 2 ]; then echo "⚠️ 第2次 Turnstile 未通过，直接切换 sing-box NODE_LINK 兜底"; pkill -f mihomo || true; sleep 2; ./sing-box run -c sing-box-config.json > sing-box.log 2>&1 & for i in $(seq 1 15); do IP=$(curl -s --max-time 5 -x socks5h://127.0.0.1:1080 https://api.ipify.org || true); [ -n "$IP" ] && break; sleep 2; done; if [ -z "$IP" ]; then echo "❌ NODE_LINK 兜底出口失败"; tail -20 sing-box.log; exit 1; fi; echo "✅ NODE_LINK 兜底代理出口: $IP"; echo "▶️ 兜底尝试（sing-box NODE_LINK）"; rc=0; xvfb-run --auto-servernum python3 app.py || rc=$?; fi; exit $rc
 
       - name: 🧽 清理进程和临时文件
         if: always()
