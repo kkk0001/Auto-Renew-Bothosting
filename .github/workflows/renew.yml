@@ -40,7 +40,7 @@ jobs:
           import yaml
           d = yaml.safe_load(open('sub.yaml'))
           proxies = {p['name']: p for p in d.get('proxies', [])}
-          home = [p for p in d.get('proxies', []) if '家宽' in p.get('name','')]
+          home = [p for p in d.get('proxies', []) if '家宽' in p.get('name','') or '住宅' in p.get('name','')]
           order = {'US':0,'JP':1,'KR':2}
           home.sort(key=lambda p: order.get(p['name'].split('-')[0].strip('🏠 '), 9))
           # 全部家宽节点逐个测速，不截断
