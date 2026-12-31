@@ -44,19 +44,19 @@ jobs:
           order = {'US':0,'JP':1,'KR':2}
           home.sort(key=lambda p: order.get(p['name'].split('-')[0].strip('🏠 '), 9))
           # 全部家宽节点逐个测速，不截断
-          cf_names = []
-          for g in d.get('proxy-groups', []):
-              if g.get('name') == '⚡ CF前置':
-                  cf_names = g.get('proxies', [])
-          cf = [proxies[n] for n in cf_names if n in proxies][:200]
-          print('家宽节点:', [p['name'] for p in home])
-          print('CF前置节点数:', len(cf))
+          front_names = list(dict.fromkeys(p.get('dialer-proxy') for p in home if p.get('dialer-proxy'))) or ['⚡ CF前置']
+          groups = {g.get('name'): g for g in d.get('proxy-groups', []) if g.get('name')}
+          fallback = next((g for n, g in groups.items() if '前置' in n), {})
+          front_src = {n: groups.get(n, {} if n in proxies else fallback) for n in front_names}
+          cf_names = list(dict.fromkeys([n for n in front_names if n in proxies and n not in {p['name'] for p in home}] + [m for g in front_src.values() for m in g.get('proxies', []) if m in proxies and m not in {p['name'] for p in home}]))[:200]
+          cf = [proxies[n] for n in cf_names]
+          front_groups = [{'name': n, 'type': 'url-test', 'url': g.get('url', 'https://www.gstatic.com/generate_204'), 'interval': g.get('interval', 300), 'proxies': [m for m in g.get('proxies', []) if m in cf_names], **({'use': g['use']} if g.get('use') else {})} for n, g in front_src.items() if g]; print('家宽/住宅节点:', [p['name'] for p in home], '前置组:', front_names, 'CF前置节点数:', len(cf))
           out = {'mixed-port':1080,'allow-lan':False,'mode':'global','log-level':'warning',
-                 'external-controller':'127.0.0.1:9090','proxies':cf+home,
+                 'external-controller':'127.0.0.1:9090','proxies':cf+home,'proxy-providers':d.get('proxy-providers',{}),
                  'proxy-groups':[
-                   {'name':'⚡ CF前置','type':'url-test','url':'https://www.gstatic.com/generate_204','interval':300,'proxies':[p['name'] for p in cf]},
+                   *front_groups,
                    {'name':'GLOBAL','type':'select','proxies':[p['name'] for p in home]}]}
-          yaml.safe_dump(out, open('mihomo.yaml','w'), allow_unicode=True, sort_keys=False)
+          [p.update({'dialer-proxy': front_groups[0]['name']}) for p in home if '住宅' in p.get('name','') and not p.get('dialer-proxy') and front_groups and (front_groups[0]['proxies'] or front_groups[0].get('use'))]; yaml.safe_dump(out, open('mihomo.yaml','w'), allow_unicode=True, sort_keys=False)
           open('home-names.txt','w').write('\n'.join(p['name'] for p in home))
           PY
           rm -f sub.yaml
