@@ -25,7 +25,7 @@ if not (EMAIL and PASSWORD):
 
 # 发送tg通知
 def send_telegram_message(message: str):
-    if not TG_BOT_TOKEN or not TG_CHAT_ID:
+    if (os.environ.get("DEFER_TG_FAILURE") == "1" and "❌" in message) or not TG_BOT_TOKEN or not TG_CHAT_ID:
         print("⚠️ Telegram 未配置，跳过通知")
         return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
@@ -700,7 +700,7 @@ def main():
         except Exception as e:
             print(f"⚠️ 获取出口 IP 失败: {e}")
 
-        login_ok = False
+        login_ok = False; turnstile_failed = False
 
         # 账号密码登录（密码不过期，唯一登录方式；整段兜异常，失败只标记 login_ok=False 走统一失败通知）
         if EMAIL and PASSWORD:
@@ -722,7 +722,7 @@ def main():
 
                 if wait_turnstile_present(sb):
                     if not handle_turnstile(sb):
-                        print("❌ 登录界面的 Turnstile 验证失败, 打印现场诊断:")
+                        turnstile_failed = True; print("❌ 登录界面的 Turnstile 验证失败, 打印现场诊断:")
                         try:
                             diag_turnstile_dom(sb)
                         except Exception:
@@ -756,7 +756,7 @@ def main():
                     print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
 
         if not login_ok:
-            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
+            send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败")); print("TURNSTILE_FAILED") if turnstile_failed else None; sys.exit(2) if turnstile_failed else None
             return
 
         # 提取当前到期日期
@@ -886,7 +886,7 @@ def main():
                 except Exception:
                     pass
                 print("❌ Turnstile 验证最终未通过，脚本退出")
-                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
+                send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过")); print("TURNSTILE_FAILED"); sys.exit(2)
                 return
 
             # 点击续期按钮
